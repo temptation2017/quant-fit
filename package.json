@@ -1,0 +1,11 @@
+{
+  "name": "quant-fit",
+  "version": "1.0.0",
+  "description": "本地大模型量化显存、KV 缓存与带宽吞吐交互式估算台（零依赖纯前端）",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test"
+  },
+  "license": "MIT"
+}

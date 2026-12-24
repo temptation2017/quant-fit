@@ -1,0 +1,157 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content="本地大模型量化显存、KV 缓存与带宽吞吐交互式估算台" />
+  <title>quant-fit · 本地大模型量化显存与吞吐估算台</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%234b6cb7'/%3E%3Cpath d='M6 22h5V10H6zm8 0h5V15h-5zm8 0h5V6h-5z' fill='white'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>quant-fit <span class="sub">本地大模型量化显存与吞吐估算台</span></h1>
+      <p class="tagline">按权重量化、GQA KV 缓存与 MoE 激活参数，估算模型能否放进消费级显卡或 Apple Silicon 统一内存，以及解码速度。</p>
+    </div>
+    <nav class="actions" aria-label="操作">
+      <button id="btn-copy-md" type="button">复制 Markdown 摘要</button>
+      <button id="btn-copy-link" type="button">复制分享链接</button>
+      <button id="btn-export-svg" type="button">导出量化对比 SVG</button>
+      <button id="btn-reset" type="button" class="ghost">重置默认</button>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <aside class="panel controls" aria-label="参数设置">
+      <section>
+        <h2>模型</h2>
+        <label>模型预设
+          <select id="model-select"></select>
+        </label>
+        <div class="grid2">
+          <label>总参数 (B)<input id="in-total" type="number" step="0.1" min="0.1" /></label>
+          <label>激活参数 (B)<input id="in-active" type="number" step="0.1" min="0.05" /></label>
+          <label>层数<input id="in-layers" type="number" step="1" min="1" /></label>
+          <label>hidden size<input id="in-hidden" type="number" step="1" min="64" /></label>
+          <label>注意力头数<input id="in-heads" type="number" step="1" min="1" /></label>
+          <label>KV 头数<input id="in-kvheads" type="number" step="1" min="1" /></label>
+        </div>
+      </section>
+
+      <section>
+        <h2>硬件</h2>
+        <label>硬件预设
+          <select id="hardware-select"></select>
+        </label>
+        <div class="grid2">
+          <label>可用显存 (GiB)<input id="in-vram" type="number" step="0.5" min="0.5" /></label>
+          <label>内存带宽 (GB/s)<input id="in-bw" type="number" step="1" min="1" /></label>
+        </div>
+        <p class="hint">Apple Silicon 统一内存按约 75% 作为可用预算。</p>
+      </section>
+
+      <section>
+        <h2>量化</h2>
+        <label>权重量化
+          <select id="quant-select"></select>
+        </label>
+        <label>每权重位数 bpw
+          <div class="slider-row">
+            <input id="bpw-slider" type="range" min="1" max="16" step="0.01" />
+            <input id="in-bpw" type="number" min="0.5" max="32" step="0.01" />
+          </div>
+        </label>
+        <label>KV 缓存精度
+          <select id="kv-select"></select>
+        </label>
+      </section>
+
+      <section>
+        <h2>推理场景</h2>
+        <label>上下文长度 (tokens)
+          <div class="slider-row">
+            <input id="ctx-slider" type="range" min="11" max="18" step="0.05" />
+            <input id="in-ctx" type="number" min="128" step="128" />
+          </div>
+        </label>
+        <label>并发序列数
+          <div class="slider-row">
+            <input id="conc-slider" type="range" min="1" max="64" step="1" />
+            <input id="in-conc" type="number" min="1" max="256" step="1" />
+          </div>
+        </label>
+      </section>
+    </aside>
+
+    <div class="results">
+      <section class="kpis" aria-label="关键指标">
+        <div class="kpi status" id="kpi-status-card">
+          <div class="kpi-label">状态</div>
+          <div class="kpi-value" id="kpi-status">-</div>
+          <div class="kpi-note" id="kpi-util">-</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">总占用</div>
+          <div class="kpi-value"><span id="kpi-total">-</span> <small>GiB</small></div>
+          <div class="kpi-note" id="kpi-free">-</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">权重</div>
+          <div class="kpi-value"><span id="kpi-weights">-</span> <small>GiB</small></div>
+          <div class="kpi-note" id="kpi-bpw">-</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">KV 缓存</div>
+          <div class="kpi-value"><span id="kpi-kv">-</span> <small>GiB</small></div>
+          <div class="kpi-note" id="kpi-kvpt">-</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">最大上下文</div>
+          <div class="kpi-value"><span id="kpi-maxctx">-</span></div>
+          <div class="kpi-note">tokens（当前并发下）</div>
+        </div>
+        <div class="kpi">
+          <div class="kpi-label">解码速度（估算）</div>
+          <div class="kpi-value"><span id="kpi-tps">-</span> <small>tok/s</small></div>
+          <div class="kpi-note" id="kpi-tps-note">-</div>
+        </div>
+      </section>
+
+      <section class="card">
+        <h2>显存构成</h2>
+        <div class="stack" id="stack-bar" role="img" aria-label="显存构成堆叠条"></div>
+        <div class="stack-legend" id="stack-legend"></div>
+      </section>
+
+      <section class="card">
+        <h2>量化档位对比 <small>点击条形切换量化</small></h2>
+        <div class="chart" id="quant-chart"></div>
+      </section>
+
+      <section class="card">
+        <h2>上下文长度与显存占用 <small>不同 KV 精度</small></h2>
+        <div class="chart" id="context-chart"></div>
+      </section>
+
+      <section class="card">
+        <h2>量化对比表 <small>点击行切换量化</small></h2>
+        <div class="table-wrap">
+          <table id="quant-table">
+            <thead>
+              <tr>
+                <th>量化</th><th>bpw</th><th>权重 GiB</th><th>KV GiB</th><th>开销 GiB</th><th>合计 GiB</th><th>占用</th><th>状态</th><th>最大上下文</th><th>解码 tok/s</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+  <footer class="footer">所有计算在浏览器本地完成，不上传任何数据。估算为理论上限，实际结果取决于推理框架。</footer>
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
